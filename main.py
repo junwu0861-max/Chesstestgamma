@@ -522,6 +522,13 @@ class StockfishEngine:
             "depth": depth,
         }
 
+    def set_resources(self, threads=4, hash_mb=128):
+        with self.lock:
+            self._send(f"setoption name Threads value {max(1, int(threads))}")
+            self._send(f"setoption name Hash value {max(16, int(hash_mb))}")
+            self._send("isready")
+            self._wait_for("readyok")
+
     def close(self):
         try:
             self._send("quit")
@@ -801,6 +808,7 @@ class ChessRoot(BoxLayout):
             self.eng_err = str(e)
         else:
             self.eng_err = ""
+            self.engine.set_resources(self.sf_threads, self.sf_hash)
 
         self._build_ui()
         self.refresh_all()
@@ -826,6 +834,9 @@ class ChessRoot(BoxLayout):
         RULES["king_win"] = self.king_win
         self.blind = cfg.get("blind", "off")
         self.confirm_reset = cfg.get("confirm_reset", "ingame")
+        default_threads = max(1, min(6, (os.cpu_count() or 4) - 2))
+        self.sf_threads = max(1, min(8, int(cfg.get("sf_threads", default_threads))))
+        self.sf_hash = max(16, min(1024, int(cfg.get("sf_hash", 256))))
 
     def save_settings(self):
         try:
@@ -838,6 +849,7 @@ class ChessRoot(BoxLayout):
                     "legal_eval": self.legal_eval, "free_moves": self.free_moves,
                     "king_win": self.king_win, "blind": self.blind,
                     "confirm_reset": self.confirm_reset,
+                    "sf_threads": self.sf_threads, "sf_hash": self.sf_hash,
                 }, f, indent=2)
         except Exception:
             pass
@@ -1566,9 +1578,26 @@ class ChessRoot(BoxLayout):
             card.add_widget(lv_lbl)
             card.add_widget(sl)
             body.add_widget(card)
-        t_lbl = mk_lbl(f"引擎思考時間：{self.sf_ms} ms", FG, "12sp", size_hint_y=None, height=dp(24))
-        t_sl = Slider(min=100, max=2000, step=50, value=self.sf_ms, size_hint_y=None, height=dp(36))
-        t_sl.bind(value=lambda _, v: (setattr(self, "sf_ms", int(v)), setattr(t_lbl, "text", f"引擎思考時間：{int(v)} ms")))
+        t_lbl = mk_lbl(
+            f"引擎思考時間：{self.sf_ms / 1000:.2f} 秒" + ("（高強度）" if self.sf_ms >= 10000 else ""),
+            ORANGE if self.sf_ms >= 10000 else FG,
+            "12sp", bold=(self.sf_ms >= 10000), size_hint_y=None, height=dp(24)
+        )
+        t_sl = Slider(
+            min=350, max=30000, step=50, value=self.sf_ms,
+            value_track=True,
+            value_track_color=hexc(ORANGE if self.sf_ms >= 10000 else ACCENT),
+            size_hint_y=None, height=dp(36)
+        )
+        def on_t(_, v):
+            ms = int(v)
+            self.sf_ms = ms
+            hot = ms >= 10000
+            t_lbl.text = f"引擎思考時間：{ms / 1000:.2f} 秒" + ("（高強度）" if hot else "")
+            t_lbl.color = hexc(ORANGE if hot else FG)
+            t_lbl.bold = hot
+            t_sl.value_track_color = hexc(ORANGE if hot else ACCENT)
+        t_sl.bind(value=on_t)
         body.add_widget(t_lbl)
         body.add_widget(t_sl)
         mv.open()
@@ -1728,6 +1757,38 @@ class ChessRoot(BoxLayout):
                         size_hint_y=None, height=dp(36))
         sp_rs.bind(text=lambda _, v: (setattr(self, "confirm_reset", v), self.save_settings()))
         gl.add_widget(sp_rs)
+
+        section("引擎效能（進階）")
+        max_c = max(1, os.cpu_count() or 4)
+        th_lbl = mk_lbl(f"CPU 核心數 (Threads)：{self.sf_threads} / {max_c}", FG, "12sp", size_hint_y=None, height=dp(22))
+        th_sl = Slider(min=1, max=max_c, step=1, value=min(self.sf_threads, max_c), size_hint_y=None, height=dp(32))
+        hs_lbl = mk_lbl(f"置換表記憶體 (Hash)：{self.sf_hash} MB", FG, "12sp", size_hint_y=None, height=dp(22))
+        hs_sl = Slider(min=32, max=1024, step=32, value=self.sf_hash, size_hint_y=None, height=dp(32))
+
+        def apply_eng_res():
+            self.save_settings()
+            if self.engine:
+                threading.Thread(
+                    target=lambda: self.engine.set_resources(self.sf_threads, self.sf_hash),
+                    daemon=True,
+                ).start()
+
+        th_sl.bind(value=lambda _, v: (
+            setattr(self, "sf_threads", int(v)),
+            setattr(th_lbl, "text", f"CPU 核心數 (Threads)：{int(v)} / {max_c}"),
+        ))
+        th_sl.bind(on_touch_up=lambda *_: apply_eng_res())
+
+        hs_sl.bind(value=lambda _, v: (
+            setattr(self, "sf_hash", int(v)),
+            setattr(hs_lbl, "text", f"置換表記憶體 (Hash)：{int(v)} MB"),
+        ))
+        hs_sl.bind(on_touch_up=lambda *_: apply_eng_res())
+
+        gl.add_widget(th_lbl)
+        gl.add_widget(th_sl)
+        gl.add_widget(hs_lbl)
+        gl.add_widget(hs_sl)
         mv.open()
 
     def open_rank(self):
