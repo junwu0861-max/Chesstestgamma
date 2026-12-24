@@ -1522,6 +1522,7 @@ class ChessRoot(BoxLayout):
             ("匯出目前 PGN（複製）", self.copy_pgn, CARD2, FG),
             ("歷史對局紀錄", self.open_history, CARD2, FG),
             ("Elo 戰績排行", self.open_rank, CARD2, FG),
+            ("棋盤編輯器（擺盤 / 載入 FEN）", self.open_board_editor, GREEN, BG),
         ]
         for txt, fn, col, fg in items:
             body.add_widget(mk_btn(txt, lambda f=fn: (mv.dismiss(), f()), col, fg, "13sp", size_hint_y=None, height=dp(44)))
@@ -1997,6 +1998,203 @@ class ChessRoot(BoxLayout):
         body.add_widget(row)
         mv.open()
 
+    def open_board_editor(self):
+        mv, body = make_modal("棋盤編輯器", 0.94)
+        st = {
+            "board": self.active_board().copy(),
+            "tool": chess.Piece(chess.PAWN, chess.WHITE),  # None = 橡皮擦
+            "flip": self.flipped(),
+        }
+        st["board"].clear_stack()
+
+        info = mk_lbl("選好棋子後，點棋盤格子擺放", ACCENT, "12sp", size_hint_y=None, height=dp(24))
+        body.add_widget(info)
+
+        def on_tap_edit(sq):
+            b = st["board"]
+            tool = st["tool"]
+            if tool is None:
+                b.remove_piece_at(sq)
+            else:
+                b.set_piece_at(sq, tool)
+            bv.draw()
+            sync_fen()
+
+        bv = BoardView(
+            lambda: {
+                "board": st["board"], "flip": st["flip"],
+                "light": self.light, "dark": self.dark,
+            },
+            on_tap_edit,
+            size_hint_y=None,
+        )
+        bv.bind(width=lambda w, v: setattr(w, "height", min(v, dp(290))))
+        body.add_widget(bv)
+
+        # 棋子工具列（白方 / 黑方 / 橡皮擦）
+        palette_btns = []
+
+        def select_tool(tool, label):
+            st["tool"] = tool
+            info.text = f"目前工具：{label}"
+            for btn, t in palette_btns:
+                is_sel = (btn_t == tool) if (btn_t := t) is not None or tool is not None else True
+                if t == tool:
+                    set_btn_color(btn, PURPLE, BG)
+                else:
+                    set_btn_color(btn, CARD2, FG)
+
+        w_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(3))
+        b_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(3))
+        pieces_def = [
+            (chess.KING, "王"), (chess.QUEEN, "后"), (chess.ROOK, "車"),
+            (chess.BISHOP, "象"), (chess.KNIGHT, "馬"), (chess.PAWN, "兵"),
+        ]
+        for pt, name in pieces_def:
+            wp = chess.Piece(pt, chess.WHITE)
+            wb = mk_btn(f"白{name}", lambda p=wp, n=name: select_tool(p, f"白{n}"), CARD2, FG, "11sp")
+            palette_btns.append((wb, wp))
+            w_row.add_widget(wb)
+
+            bp = chess.Piece(pt, chess.BLACK)
+            bb = mk_btn(f"黑{name}", lambda p=bp, n=name: select_tool(p, f"黑{n}"), CARD2, FG, "11sp")
+            palette_btns.append((bb, bp))
+            b_row.add_widget(bb)
+        body.add_widget(w_row)
+        body.add_widget(b_row)
+
+        # 工具控制列（橡皮擦 / 輪到誰 / 翻轉 / 清空 / 初始）
+        ctrl_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(3))
+        eraser_btn = mk_btn("橡皮擦", lambda: select_tool(None, "橡皮擦（點擊移除棋子）"), CARD2, FG, "11sp")
+        palette_btns.append((eraser_btn, None))
+        ctrl_row.add_widget(eraser_btn)
+
+        turn_btn = mk_btn("", None, CARD2, ACCENT, "11sp")
+
+        def refresh_turn():
+            turn_btn.text = f"輪到：{'白' if st['board'].turn else '黑'}"
+
+        def toggle_turn():
+            st["board"].turn = not st["board"].turn
+            refresh_turn()
+            sync_fen()
+
+        turn_btn.bind(on_release=lambda _: toggle_turn())
+        ctrl_row.add_widget(turn_btn)
+
+        def flip_view():
+            st["flip"] = not st["flip"]
+            bv.draw()
+
+        def clear_board():
+            st["board"].clear_board()
+            st["board"].castling_rights = 0
+            st["board"].ep_square = None
+            bv.draw()
+            refresh_castling()
+            sync_fen()
+
+        def reset_start():
+            st["board"] = chess.Board()
+            bv.draw()
+            refresh_turn()
+            refresh_castling()
+            sync_fen()
+
+        ctrl_row.add_widget(mk_btn("翻轉", flip_view, CARD2, FG, "11sp"))
+        ctrl_row.add_widget(mk_btn("清空", clear_board, RED, FG, "11sp"))
+        ctrl_row.add_widget(mk_btn("初始", reset_start, CARD2, FG, "11sp"))
+        body.add_widget(ctrl_row)
+
+        # 王車易位權設定
+        castle_row = BoxLayout(size_hint_y=None, height=dp(30), spacing=dp(3))
+        castle_row.add_widget(mk_lbl("易位：", FG, "11sp", size_hint_x=None, width=dp(42)))
+        castle_btns = {}
+        castle_defs = [
+            ("K", "白短", chess.BB_H1),
+            ("Q", "白長", chess.BB_A1),
+            ("k", "黑短", chess.BB_H8),
+            ("q", "黑長", chess.BB_A8),
+        ]
+
+        def refresh_castling():
+            cr = st["board"].castling_rights
+            for key, (_k, _lbl, mask) in zip([d[0] for d in castle_defs], castle_defs):
+                active = bool(cr & mask)
+                set_btn_color(castle_btns[key], ACCENT if active else CARD2, BG if active else FG)
+
+        def toggle_castle(mask):
+            st["board"].castling_rights ^= mask
+            refresh_castling()
+            sync_fen()
+
+        for key, lbl_txt, mask in castle_defs:
+            cb = mk_btn(lbl_txt, lambda m=mask: toggle_castle(m), CARD2, FG, "10sp")
+            castle_btns[key] = cb
+            castle_row.add_widget(cb)
+        body.add_widget(castle_row)
+
+        # FEN 顯示與貼上載入
+        fen_row = BoxLayout(size_hint_y=None, height=dp(34), spacing=dp(3))
+        fen_in = TextInput(
+            text=st["board"].fen(), multiline=False, font_name=FONT,
+            background_color=hexc(CARD), foreground_color=hexc(FG), font_size="10sp",
+        )
+
+        def sync_fen():
+            fen_in.text = st["board"].fen()
+
+        def load_fen():
+            txt = fen_in.text.strip()
+            try:
+                nb = chess.Board(txt)
+                st["board"] = nb
+                bv.draw()
+                refresh_turn()
+                refresh_castling()
+                info.text = "已載入 FEN"
+            except Exception:
+                info.text = "FEN 格式錯誤，請檢查後再試"
+
+        def copy_ed_fen():
+            Clipboard.copy(st["board"].fen())
+            info.text = "已複製目前 FEN"
+
+        fen_row.add_widget(fen_in)
+        fen_row.add_widget(mk_btn("載入", load_fen, CARD2, ACCENT, "10sp", size_hint_x=None, width=dp(44)))
+        fen_row.add_widget(mk_btn("複製", copy_ed_fen, CARD2, FG, "10sp", size_hint_x=None, width=dp(44)))
+        body.add_widget(fen_row)
+
+        # 套用到主棋盤
+        def apply_board():
+            b = st["board"].copy()
+            # 自動清掉不符合棋子位置的易位權，避免 Stockfish 報錯
+            b.castling_rights = b.clean_castling_rights()
+            wk = len(b.pieces(chess.KING, chess.WHITE))
+            bk = len(b.pieces(chess.KING, chess.BLACK))
+            if wk != 1 or bk != 1:
+                info.text = "白方與黑方都必須剛好有 1 個國王"
+                return
+            bad_pawns = any(
+                chess.square_rank(sq) in (0, 7)
+                for sq in list(b.pieces(chess.PAWN, chess.WHITE)) + list(b.pieces(chess.PAWN, chess.BLACK))
+            )
+            if bad_pawns:
+                info.text = "士兵不能放在第 1 橫排或第 8 橫排"
+                return
+            if not b.is_valid():
+                info.text = "局面不合法（例如非走子方國王正在被將軍）"
+                return
+            mv.dismiss()
+            self.load_position(b, autostart=False)
+            self.status_lbl.text = "已套用編輯器局面，按「開始」對戰"
+
+        body.add_widget(mk_btn("套用到主棋盤", apply_board, GREEN, BG, "13sp", size_hint_y=None, height=dp(42)))
+
+        refresh_turn()
+        refresh_castling()
+        select_tool(st["tool"], "白兵")
+        mv.open()
 
 class ChessApp(App):
     def build(self):
