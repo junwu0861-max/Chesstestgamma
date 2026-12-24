@@ -615,7 +615,7 @@ class BoardView(Widget):
         right_x, right_y = end_x - px * head * 0.52, end_y - py * head * 0.52
         Triangle(points=[tip_x, tip_y, left_x, left_y, right_x, right_y])
 
-    def draw(self):
+    def _do_draw(self):
         st = self.get_state()
         board = st["board"]
         flip = st["flip"]
