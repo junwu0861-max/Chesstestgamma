@@ -584,7 +584,11 @@ class BoardView(Widget):
         super().__init__(**kw)
         self.get_state = get_state
         self.on_tap = on_tap
-        self.bind(pos=lambda *_: self.draw(), size=lambda *_: self.draw())
+        self._draw_trigger = Clock.create_trigger(lambda *_: self._do_draw(), 0)
+        self.bind(pos=self._draw_trigger, size=self._draw_trigger)
+
+    def draw(self):
+        self._draw_trigger()
 
     def geometry(self):
         s = min(self.width, self.height) / 8.0
